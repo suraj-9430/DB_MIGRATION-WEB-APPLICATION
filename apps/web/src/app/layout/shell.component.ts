@@ -1,9 +1,11 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { MatButtonModule } from '@angular/material/button';
 import { MatListModule } from '@angular/material/list';
 import { MatSidenavModule } from '@angular/material/sidenav';
 import { MatToolbarModule } from '@angular/material/toolbar';
-import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { PLATFORM_NAME } from '@databridge/shared';
+import { AuthService } from '../core/auth.service';
 
 interface NavItem {
   readonly label: string;
@@ -14,6 +16,7 @@ interface NavItem {
   selector: 'app-shell',
   standalone: true,
   imports: [
+    MatButtonModule,
     MatSidenavModule,
     MatToolbarModule,
     MatListModule,
@@ -61,9 +64,16 @@ interface NavItem {
           <span class="text-sm font-medium text-slate-600">
             Internal Engineering Control Plane
           </span>
-          <span class="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-            Foundation Shell
-          </span>
+          <div class="flex items-center gap-3">
+            @if (auth.user(); as user) {
+              <span class="text-xs text-slate-600">
+                {{ user.email }} ({{ user.role ?? 'NO_ROLE' }})
+              </span>
+              <button mat-stroked-button type="button" (click)="signOut()">Sign Out</button>
+            } @else {
+              <a mat-stroked-button routerLink="/login">Sign In</a>
+            }
+          </div>
         </mat-toolbar>
 
         <main class="flex-1 p-6">
@@ -74,6 +84,8 @@ interface NavItem {
   `,
 })
 export class ShellComponent {
+  protected readonly auth = inject(AuthService);
+  private readonly router = inject(Router);
   protected readonly platformName = PLATFORM_NAME;
   protected readonly navItems: readonly NavItem[] = [
     { label: 'Dashboard', path: '/dashboard' },
@@ -85,4 +97,9 @@ export class ShellComponent {
     { label: 'Reports', path: '/reports' },
     { label: 'Audit & Settings', path: '/audit-settings' },
   ];
+
+  signOut(): void {
+    this.auth.logout();
+    void this.router.navigate(['/login']);
+  }
 }

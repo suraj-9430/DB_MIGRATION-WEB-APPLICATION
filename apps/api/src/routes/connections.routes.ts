@@ -7,8 +7,12 @@ import {
   validateCreateConnectionRequest,
 } from '@databridge/shared';
 import express, { type Router } from 'express';
+import { getAuthContext } from '../middleware/rbac.js';
 import { AgentDispatchError, type AgentDispatcher } from '../services/agent-dispatcher.js';
-import type { ConnectionRegistryService } from '../services/connection-registry.js';
+import {
+  ConnectionRegistryError,
+  type ConnectionRegistryService,
+} from '../services/connection-registry.js';
 
 export function createConnectionsRouter(
   dispatcher: AgentDispatcher,
@@ -208,20 +212,157 @@ export function createConnectionsRouter(
       return;
     }
 
-    const clientId = String(res.locals['clientId'] ?? 'local-client');
-    const actorId = String(res.locals['userId'] ?? 'local-admin');
-    const created = await connectionRegistry.createConnection(
-      validation.value,
-      clientId,
-      actorId,
-      correlationId,
-    );
-    const body: ApiResponse<ConnectionResponseDto> = {
-      success: true,
-      data: created,
-      meta: { correlationId, timestamp: new Date().toISOString() },
+    const auth = getAuthContext(res.locals);
+    const clientId = auth?.clientId ?? 'local-client';
+    const actorId = auth?.userId ?? 'local-admin';
+    try {
+      const created = await connectionRegistry.createConnection(
+        validation.value,
+        clientId,
+        actorId,
+        correlationId,
+      );
+      const body: ApiResponse<ConnectionResponseDto> = {
+        success: true,
+        data: created,
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      };
+      res.status(201).json(body);
+    } catch (err) {
+      if (err instanceof ConnectionRegistryError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  router.get('/:id', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const auth = getAuthContext(res.locals);
+    try {
+      const found = await connectionRegistry.getConnection(
+        String(req.params['id'] ?? '').trim(),
+        auth?.clientId,
+      );
+      res.json({
+        success: true,
+        data: found,
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      if (err instanceof ConnectionRegistryError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  router.patch('/:id', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const auth = getAuthContext(res.locals);
+    const payload = req.body as {
+      name?: string;
+      agentId?: string;
+      host?: string;
+      port?: number;
+      version?: number;
     };
-    res.status(201).json(body);
+    try {
+      const updated = await connectionRegistry.updateConnection(
+        String(req.params['id'] ?? '').trim(),
+        {
+          name: payload.name,
+          agentId: payload.agentId,
+          host: payload.host,
+          port: payload.port,
+          expectedVersion: typeof payload.version === 'number' ? payload.version : undefined,
+        },
+        auth?.clientId,
+        auth?.userId ?? 'local-admin',
+        correlationId,
+      );
+      res.json({
+        success: true,
+        data: updated,
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      if (err instanceof ConnectionRegistryError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  router.post('/:id/rotate-secret', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const auth = getAuthContext(res.locals);
+    try {
+      const rotated = await connectionRegistry.rotateSecret(
+        String(req.params['id'] ?? '').trim(),
+        auth?.clientId,
+        auth?.userId ?? 'local-admin',
+        correlationId,
+      );
+      res.json({
+        success: true,
+        data: rotated,
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      if (err instanceof ConnectionRegistryError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  router.post('/:id/archive', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const auth = getAuthContext(res.locals);
+    try {
+      const archived = await connectionRegistry.archiveConnection(
+        String(req.params['id'] ?? '').trim(),
+        auth?.clientId,
+        auth?.userId ?? 'local-admin',
+        correlationId,
+      );
+      res.json({
+        success: true,
+        data: archived,
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      if (err instanceof ConnectionRegistryError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        });
+        return;
+      }
+      throw err;
+    }
   });
 
   return router;

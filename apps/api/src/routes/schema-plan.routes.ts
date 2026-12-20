@@ -78,10 +78,10 @@ export function createSchemaPlanRouter(planStore: SchemaPlanStore): Router {
     res.json(response);
   });
 
-  router.get('/:migrationId', (req, res) => {
+  router.get('/:migrationId', async (req, res) => {
     const correlationId = String(res.locals['correlationId'] ?? '');
     const migrationId = req.params['migrationId']?.trim() ?? '';
-    const plan = planStore.getPlan(migrationId);
+    const plan = await planStore.getPlanAsync(migrationId);
     if (!plan) {
       const error: ApiErrorResponse = {
         success: false,

@@ -10,6 +10,7 @@ import type {
   EncryptedCredentialEnvelope,
 } from '@databridge/shared';
 import type { DdlStatement } from '@databridge/schema-converter';
+import type { AgentCommandLedger } from './agent-command-ledger.js';
 import { encryptTransientPassword } from './crypto.js';
 
 export interface AgentExecuteMigrationCommand {
@@ -90,7 +91,12 @@ export class AgentDispatcher {
     private readonly sharedToken: string,
     private readonly heartbeatTtlMs: number,
     private readonly commandTimeoutMs: number,
-  ) {}
+    private readonly commandLedger?: AgentCommandLedger,
+  ) {
+    if (process.env['NODE_ENV'] === 'production' && !this.commandLedger) {
+      throw new Error('AgentCommandLedger is required for AgentDispatcher in production mode.');
+    }
+  }
 
   recordHeartbeat(agentId: string, projectId: string, version: string): void {
     this.heartbeats.set(agentId, {
@@ -121,6 +127,20 @@ export class AgentDispatcher {
     }
     clearTimeout(entry.timer);
     this.pending.delete(result.commandId);
+    if (this.commandLedger) {
+      void this.commandLedger
+        .acknowledgeCommand(
+          result.commandId,
+          entry.command.agentId,
+          entry.command.projectId,
+          result.success ? 'SUCCEEDED' : 'FAILED',
+          {
+            ...(result.errorCode ? { code: result.errorCode } : {}),
+            ...(result.message ? { message: result.message } : {}),
+          },
+        )
+        .catch(() => {});
+    }
     entry.resolve(result);
     return true;
   }
@@ -250,7 +270,34 @@ export class AgentDispatcher {
     const existingQueue = this.queues.get(queueKey) ?? [];
     existingQueue.push(command);
     this.queues.set(queueKey, existingQueue);
+    this.persistDispatchedCommand(
+      commandId,
+      'EXECUTE_APPROVED_PLAN',
+      input.agentId,
+      input.projectId,
+      input.executionId,
+    );
     return commandId;
+  }
+
+  private persistDispatchedCommand(
+    commandId: string,
+    commandType: string,
+    agentId: string,
+    projectId: string,
+    correlationId: string,
+  ): void {
+    if (!this.commandLedger) return;
+    void this.commandLedger
+      .createCommand({
+        commandType,
+        agentId,
+        clientId: 'local-client',
+        projectId,
+        correlationId: `${correlationId}:${commandId}`,
+        ttlMs: this.commandTimeoutMs,
+      })
+      .catch(() => {});
   }
 
   private assertAgentEligible(agentId: string, projectId: string): void {
@@ -276,6 +323,13 @@ export class AgentDispatcher {
     const existingQueue = this.queues.get(queueKey) ?? [];
     existingQueue.push(command);
     this.queues.set(queueKey, existingQueue);
+    this.persistDispatchedCommand(
+      command.commandId,
+      command.type,
+      command.agentId,
+      command.projectId,
+      command.correlationId,
+    );
 
     return new Promise<AgentCommandResult>((resolve, reject) => {
       const timer = setTimeout(() => {

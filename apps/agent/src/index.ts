@@ -172,6 +172,7 @@ async function handleExecuteMigration(
   }
 
   await runApprovedMigration({
+    executionId: command.executionId,
     source: {
       databaseType: command.source.databaseType,
       host: command.source.host,

@@ -167,6 +167,11 @@ export async function ensureMongoIndexes(db: Db): Promise<void> {
     db.collection(MONGO_COLLECTIONS.userSessions).createIndex({ userId: 1, expiresAt: 1 }),
     db.collection(MONGO_COLLECTIONS.clients).createIndex({ clientId: 1 }, { unique: true }),
     db.collection(MONGO_COLLECTIONS.clients).createIndex({ name: 1 }, { unique: true }),
+    db.collection(MONGO_COLLECTIONS.agentCommands).createIndex({ commandId: 1 }, { unique: true }),
+    db
+      .collection(MONGO_COLLECTIONS.agentCommands)
+      .createIndex({ agentId: 1, status: 1, nextAttemptAt: 1 }),
+    db.collection(MONGO_COLLECTIONS.agentCommands).createIndex({ expiresAt: 1 }),
   ]);
 }
 

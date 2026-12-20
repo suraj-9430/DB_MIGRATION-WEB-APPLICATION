@@ -15,6 +15,7 @@ import { checkMongoHealth, type MongoHealthStatus } from './db/mongodb.js';
 import { attachAuthContext } from './middleware/auth.js';
 import { correlationIdMiddleware } from './middleware/correlation-id.js';
 import { errorHandler } from './middleware/error-handler.js';
+import { requireAuth } from './middleware/rbac.js';
 import { requestLoggerMiddleware } from './middleware/request-logger.js';
 import { createAgentGatewayRouter } from './routes/agent-gateway.routes.js';
 import { createAgentsRouter } from './routes/agents.routes.js';
@@ -25,6 +26,7 @@ import { createConnectionsRouter } from './routes/connections.routes.js';
 import { createMigrationsRouter } from './routes/migrations.routes.js';
 import { createProjectsRouter } from './routes/projects.routes.js';
 import { createSchemaPlanRouter } from './routes/schema-plan.routes.js';
+import { AgentCommandLedger } from './services/agent-command-ledger.js';
 import { AgentDispatcher } from './services/agent-dispatcher.js';
 import { AgentRegistryService } from './services/agent-registry.js';
 import { AuthService } from './services/auth-service.js';
@@ -35,10 +37,12 @@ import { TenantService } from './services/tenant-service.js';
 
 export function createApp(config: ApiConfig): Express {
   const app = express();
+  const commandLedger = new AgentCommandLedger();
   const dispatcher = new AgentDispatcher(
     config.agentSharedToken,
     config.agentHeartbeatTtlMs,
     config.agentCommandTimeoutMs,
+    commandLedger,
   );
   const authService = new AuthService();
   const tenantService = new TenantService();
@@ -115,20 +119,32 @@ export function createApp(config: ApiConfig): Express {
     res.status(ready ? 200 : 503).json(body);
   });
 
+  // Explicit dev-only bypass is OFF by default and impossible in production.
+  const allowUnauthLocalDev =
+    config.nodeEnv !== 'production' && process.env['ALLOW_UNAUTH_LOCAL_DEV'] === 'true';
+  const protectUserRoute: express.RequestHandler = allowUnauthLocalDev
+    ? (_req, _res, next) => next()
+    : requireAuth();
+
   app.use(`${API_BASE_PATH}/auth`, createAuthRouter(authService));
-  app.use(`${API_BASE_PATH}/clients`, createClientsRouter(tenantService));
-  app.use(`${API_BASE_PATH}/projects`, createProjectsRouter(tenantService));
-  app.use(`${API_BASE_PATH}/audit-events`, createAuditRouter(tenantService));
-  app.use(`${API_BASE_PATH}/agents`, createAgentsRouter(agentRegistry));
-  app.use(`${API_BASE_PATH}/connections`, createConnectionsRouter(dispatcher, connectionRegistry));
-  app.use(`${API_BASE_PATH}/schema-plan`, createSchemaPlanRouter(planStore));
+  app.use(`${API_BASE_PATH}/clients`, protectUserRoute, createClientsRouter(tenantService));
+  app.use(`${API_BASE_PATH}/projects`, protectUserRoute, createProjectsRouter(tenantService));
+  app.use(`${API_BASE_PATH}/audit-events`, protectUserRoute, createAuditRouter(tenantService));
+  app.use(`${API_BASE_PATH}/agents`, createAgentsRouter(agentRegistry, commandLedger));
+  app.use(
+    `${API_BASE_PATH}/connections`,
+    protectUserRoute,
+    createConnectionsRouter(dispatcher, connectionRegistry),
+  );
+  app.use(`${API_BASE_PATH}/schema-plan`, protectUserRoute, createSchemaPlanRouter(planStore));
   app.use(
     `${API_BASE_PATH}/migrations`,
+    protectUserRoute,
     createMigrationsRouter(planStore, executionStore, dispatcher),
   );
   app.use(
     `${API_BASE_PATH}/agent-gateway`,
-    createAgentGatewayRouter(dispatcher, executionStore, config.agentSharedToken),
+    createAgentGatewayRouter(dispatcher, executionStore, config.agentSharedToken, agentRegistry),
   );
 
   app.use((_req, res) => {

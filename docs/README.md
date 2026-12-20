@@ -14,6 +14,8 @@ Central index for project setup and phase-by-phase engineering documentation.
 | [mongodb-migration-plan.md](./mongodb-migration-plan.md)                                 | MongoDB-only metadata database plan, inventory & Atlas setup                                     | Connected & Live-Verified             |
 | [phase-5-agent-enrollment.md](./phase-5-agent-enrollment.md)                             | Phase 5 (Prompt 2) — Agent identity, single-use enrollment, heartbeat, rotation & revocation     | Complete (Unit Verified)              |
 | [enterprise-implementation-summary.md](./enterprise-implementation-summary.md)           | Enterprise backend foundation, tenant/auth/audit APIs & live Angular console                     | Complete & Verified                   |
+| [adr-two-agent-data-plane.md](./adr-two-agent-data-plane.md)                             | ADR-001 — Two-agent cross-network data-plane design decision (Direct mTLS vs. Dedicated Relay)   | Proposed (Design Only)                |
+| [step-3-and-step-4-verification.md](./step-3-and-step-4-verification.md)                 | Step 3 live MongoDB verification & Step 4 Connections/Agents implementation summary              | Complete & Verified                   |
 
 ## End-to-End Architecture Rule
 

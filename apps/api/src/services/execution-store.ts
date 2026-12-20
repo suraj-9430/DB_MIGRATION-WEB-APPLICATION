@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { computePlanFingerprint } from '@databridge/schema-converter';
+import type { Db } from 'mongodb';
 import { MONGO_COLLECTIONS, type MongoAuditLogDoc } from '../db/collections.js';
 import { getMongoDb } from '../db/mongodb.js';
 import type { StoredSchemaPlan } from './plan-store.js';
@@ -103,6 +104,11 @@ function safeEqual(a: string, b: string): boolean {
 export class MigrationExecutionStore {
   private readonly byMigrationId = new Map<string, MigrationExecutionRecord>();
   private readonly byExecutionId = new Map<string, MigrationExecutionRecord>();
+  private readonly getDb: () => Db | null;
+
+  constructor(options?: { getDb?: () => Db | null }) {
+    this.getDb = options?.getDb ?? getMongoDb;
+  }
 
   startExecution(input: {
     plan: StoredSchemaPlan;
@@ -222,6 +228,41 @@ export class MigrationExecutionStore {
 
   getByMigrationId(migrationId: string): MigrationExecutionRecord | null {
     return this.byMigrationId.get(migrationId) ?? null;
+  }
+
+  /**
+   * Restart-safe read path: checks in-memory cache first, then hydrates from MongoDB `migration_executions`.
+   */
+  async getByMigrationIdAsync(migrationId: string): Promise<MigrationExecutionRecord | null> {
+    const cached = this.byMigrationId.get(migrationId);
+    if (cached) {
+      return cached;
+    }
+    const db = this.getDb();
+    if (!db) {
+      return null;
+    }
+    const doc = await db
+      .collection<
+        Omit<MigrationExecutionRecord, 'startedAt' | 'completedAt'> & {
+          startedAt: Date | string;
+          completedAt: Date | string | null;
+        }
+      >(MONGO_COLLECTIONS.migrationExecutions)
+      .findOne({ migrationId }, { sort: { startedAt: -1 } });
+    if (!doc) {
+      return null;
+    }
+    const hydrated: MigrationExecutionRecord = {
+      ...doc,
+      startedAt: doc.startedAt instanceof Date ? doc.startedAt.toISOString() : doc.startedAt,
+      completedAt:
+        doc.completedAt instanceof Date ? doc.completedAt.toISOString() : (doc.completedAt ?? null),
+      events: doc.events ?? [],
+    };
+    this.byMigrationId.set(migrationId, hydrated);
+    this.byExecutionId.set(hydrated.executionId, hydrated);
+    return hydrated;
   }
 
   getByExecutionId(executionId: string): MigrationExecutionRecord | null {
@@ -359,7 +400,7 @@ export class MigrationExecutionStore {
   }
 
   private persistExecutionToMongo(record: MigrationExecutionRecord): void {
-    const db = getMongoDb();
+    const db = this.getDb();
     if (!db) return;
     const now = new Date();
     void db
@@ -383,6 +424,7 @@ export class MigrationExecutionStore {
             ddlOutcomes: record.ddlOutcomes,
             tables: record.tables,
             validationResults: record.validationResults,
+            events: record.events,
             errorMessage: record.errorMessage,
             completedAt: record.completedAt ? new Date(record.completedAt) : null,
             updatedAt: now,
@@ -399,7 +441,7 @@ export class MigrationExecutionStore {
   }
 
   private persistCheckpointsToMongo(record: MigrationExecutionRecord): void {
-    const db = getMongoDb();
+    const db = this.getDb();
     if (!db) return;
     const now = new Date();
     const col = db.collection(MONGO_COLLECTIONS.migrationCheckpoints);
@@ -440,7 +482,7 @@ export class MigrationExecutionStore {
   }
 
   private persistExecutionAuditToMongo(record: MigrationExecutionRecord, action: string): void {
-    const db = getMongoDb();
+    const db = this.getDb();
     if (!db) return;
     const doc: MongoAuditLogDoc = {
       actorId: record.startedBy,

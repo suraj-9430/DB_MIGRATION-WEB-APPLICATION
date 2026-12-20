@@ -53,9 +53,7 @@ describe('MongoDB configuration and error sanitization', () => {
     const fakeUser = 'test-user';
     const fakePass = 'test-placeholder';
     const fakeSrvUri = `mongodb+srv://${fakeUser}:${fakePass}@example.invalid/databridge?retryWrites=true`;
-    const sanitized = sanitizeMongoErrorMessage(
-      new Error(`Failed connecting to ${fakeSrvUri}`),
-    );
+    const sanitized = sanitizeMongoErrorMessage(new Error(`Failed connecting to ${fakeSrvUri}`));
     assert.equal(sanitized.includes(fakePass), false);
     assert.equal(sanitized.includes(`${fakeUser}:`), false);
     assert.equal(sanitized.includes('mongodb://[REDACTED]'), true);

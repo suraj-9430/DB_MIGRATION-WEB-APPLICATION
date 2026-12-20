@@ -1,6 +1,8 @@
 import type { AgentCommandResult, ApiErrorResponse, ApiResponse } from '@databridge/shared';
 import express, { type Router } from 'express';
+import { extractSessionToken } from '../middleware/auth.js';
 import type { AgentDispatcher } from '../services/agent-dispatcher.js';
+import { AgentRegistryError, type AgentRegistryService } from '../services/agent-registry.js';
 import { verifyBearerToken } from '../services/crypto.js';
 import type {
   DdlExecutionOutcome,
@@ -10,36 +12,119 @@ import type {
   TableValidationResult,
 } from '../services/execution-store.js';
 
+interface AuthenticatedAgentPrincipal {
+  readonly agentId: string;
+  readonly clientId: string;
+  readonly projectId: string;
+  readonly authMode: 'per-agent' | 'shared-token';
+}
+
 export function createAgentGatewayRouter(
   dispatcher: AgentDispatcher,
   executionStore: MigrationExecutionStore,
   sharedToken: string,
+  agentRegistry?: AgentRegistryService,
 ): Router {
   const router = express.Router();
 
-  router.use((req, res, next) => {
-    if (!verifyBearerToken(req.header('authorization'), sharedToken)) {
-      const correlationId = String(res.locals['correlationId'] ?? '');
+  router.use(async (req, res, next) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const rawBearer = extractSessionToken(req.header('authorization'));
+
+    // Explicitly forbid human user session tokens on machine-to-machine gateway routes.
+    if (rawBearer?.startsWith('dbses_')) {
       const body: ApiErrorResponse = {
         success: false,
         error: {
           code: 'AGENT_UNAUTHORIZED',
-          message: 'Invalid or missing agent authentication token.',
+          message: 'User session tokens cannot authenticate agent gateway endpoints.',
         },
         meta: { correlationId, timestamp: new Date().toISOString() },
       };
       res.status(401).json(body);
       return;
     }
-    next();
+
+    const headerAgentId = req.header('x-agent-id')?.trim();
+    if (headerAgentId && rawBearer && agentRegistry) {
+      try {
+        const doc = await agentRegistry.authenticateAgent(headerAgentId, rawBearer);
+        const principal: AuthenticatedAgentPrincipal = {
+          agentId: doc.agentId,
+          clientId: doc.clientId,
+          projectId: doc.projectId,
+          authMode: 'per-agent',
+        };
+        res.locals['agentPrincipal'] = principal;
+        next();
+        return;
+      } catch (err) {
+        const status = err instanceof AgentRegistryError ? err.statusCode : 401;
+        const code = err instanceof AgentRegistryError ? err.code : 'AGENT_UNAUTHORIZED';
+        const message =
+          err instanceof AgentRegistryError ? err.message : 'Invalid agent authentication.';
+        const body: ApiErrorResponse = {
+          success: false,
+          error: { code, message },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        };
+        res.status(status).json(body);
+        return;
+      }
+    }
+
+    // Legacy shared-token path (disabled if per-agent header is supplied or in production without token).
+    if (verifyBearerToken(req.header('authorization'), sharedToken)) {
+      res.locals['agentPrincipal'] = {
+        agentId: '',
+        clientId: '',
+        projectId: '',
+        authMode: 'shared-token',
+      } satisfies AuthenticatedAgentPrincipal;
+      next();
+      return;
+    }
+
+    const body: ApiErrorResponse = {
+      success: false,
+      error: {
+        code: 'AGENT_UNAUTHORIZED',
+        message: 'Invalid or missing agent authentication token.',
+      },
+      meta: { correlationId, timestamp: new Date().toISOString() },
+    };
+    res.status(401).json(body);
   });
 
   router.post('/poll', (req, res) => {
     const correlationId = String(res.locals['correlationId'] ?? '');
+    const principal = res.locals['agentPrincipal'] as AuthenticatedAgentPrincipal | undefined;
     const payload = req.body as { agentId?: unknown; projectId?: unknown; version?: unknown };
-    const agentId = typeof payload.agentId === 'string' ? payload.agentId.trim() : '';
-    const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+    const bodyAgentId = typeof payload.agentId === 'string' ? payload.agentId.trim() : '';
+    const bodyProjectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
     const version = typeof payload.version === 'string' ? payload.version.trim() : 'unknown';
+
+    // When authenticated via per-agent credential, caller cannot spoof another agentId/projectId.
+    if (principal?.authMode === 'per-agent') {
+      if (
+        (bodyAgentId && bodyAgentId !== principal.agentId) ||
+        (bodyProjectId && bodyProjectId !== principal.projectId)
+      ) {
+        const body: ApiErrorResponse = {
+          success: false,
+          error: {
+            code: 'AGENT_SCOPE_MISMATCH',
+            message: 'Caller identity does not match authenticated agent scope.',
+          },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        };
+        res.status(403).json(body);
+        return;
+      }
+    }
+
+    const agentId = principal?.authMode === 'per-agent' ? principal.agentId : bodyAgentId;
+    const projectId = principal?.authMode === 'per-agent' ? principal.projectId : bodyProjectId;
 
     if (!agentId || !projectId) {
       const body: ApiErrorResponse = {

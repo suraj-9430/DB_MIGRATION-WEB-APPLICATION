@@ -88,6 +88,5 @@ Index bootstrap (`ensureMongoIndexes()`) ran automatically as part of the verifi
 
 ## Remaining Work
 
-1. Implement MongoDB-backed repositories replacing the in-memory `SchemaPlanStore` and `MigrationExecutionStore` (keeping in-memory fallback when `MONGODB_URI` is unset for unit tests).
-2. Add MongoDB integration tests (guarded by `MONGODB_URI`) and verify end-to-end persistence across API restarts.
-3. Once parity is verified, archive/remove `prisma/schema.prisma` and legacy `DATABASE_URL` references.
+1. Add MongoDB integration test suites specifically exercising live `migration_executions` / `migration_checkpoints` writes during a real PG migration run.
+2. Once all parity checks are signed off, archive/remove legacy `prisma/schema.prisma` and `DATABASE_URL` references.

@@ -95,6 +95,7 @@ function normalizeValueForPg(value: unknown): unknown {
  * Zero customer row payloads are emitted in callbacks or logs.
  */
 export async function runApprovedMigration(input: {
+  executionId?: string;
   source: ExecutionDbEndpoint;
   target: ExecutionDbEndpoint;
   orderedTableIds: readonly string[];
@@ -103,6 +104,7 @@ export async function runApprovedMigration(input: {
   batchSize: number;
   callbacks: MigrationExecutorCallbacks;
 }): Promise<ExecutorState> {
+  const executionId = input.executionId ?? `exec-${Date.now()}`;
   const ddlOutcomes: ExecutorDdlOutcome[] = input.ddlStatements.map((s) => ({
     stage: s.stage,
     tableId: s.tableId,
@@ -140,6 +142,18 @@ export async function runApprovedMigration(input: {
       connectionTimeoutMillis: 10_000,
     });
     await pgTargetPool.query('SELECT 1');
+
+    // Minimal metadata-only target commit evidence table (zero customer row values).
+    await pgTargetPool.query(`
+      CREATE TABLE IF NOT EXISTS _databridge_batch_evidence (
+        idempotency_key TEXT PRIMARY KEY,
+        execution_id TEXT NOT NULL,
+        table_id TEXT NOT NULL,
+        batch_sequence INTEGER NOT NULL,
+        row_count INTEGER NOT NULL,
+        committed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
 
     // Open source connection.
     if (input.source.databaseType === 'mysql') {
@@ -324,10 +338,13 @@ export async function runApprovedMigration(input: {
 
       let offset = 0;
       let inserted = 0;
+      let batchSequence = 0;
 
       while (offset < totalSourceRows) {
         const batch = await readSourceBatch(tableId, columns, input.batchSize, offset);
         if (batch.length === 0) break;
+        batchSequence += 1;
+        const idempotencyKey = `${executionId}:${tableId}:${batchSequence}`;
 
         const client = await pgTargetPool.connect();
         try {
@@ -348,6 +365,13 @@ export async function runApprovedMigration(input: {
 
           const insertSql = `INSERT INTO ${quotePg(table)} (${columns.map(quotePg).join(', ')}) VALUES ${rowPlaceholders.join(', ')}`;
           await client.query(insertSql, values);
+          // Write atomic target commit evidence in the same transaction as batch rows.
+          await client.query(
+            `INSERT INTO _databridge_batch_evidence (idempotency_key, execution_id, table_id, batch_sequence, row_count)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (idempotency_key) DO NOTHING`,
+            [idempotencyKey, executionId, tableId, batchSequence, batch.length],
+          );
           await client.query('COMMIT');
         } catch (err) {
           await client.query('ROLLBACK').catch(() => {});

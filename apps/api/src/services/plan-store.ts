@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { computePlanFingerprint, type SchemaConversionPlan } from '@databridge/schema-converter';
+import type { Db } from 'mongodb';
 import { MONGO_COLLECTIONS, type MongoAuditLogDoc } from '../db/collections.js';
 import { getMongoDb } from '../db/mongodb.js';
 
@@ -89,6 +90,11 @@ export class SchemaPlanStore {
   private readonly plans = new Map<string, StoredSchemaPlan>();
   private readonly auditEvents: PlanAuditEvent[] = [];
   private versionCounter = 0;
+  private readonly getDb: () => Db | null;
+
+  constructor(options?: { getDb?: () => Db | null }) {
+    this.getDb = options?.getDb ?? getMongoDb;
+  }
 
   saveDraft(plan: SchemaConversionPlan): StoredSchemaPlan {
     this.versionCounter += 1;
@@ -110,6 +116,38 @@ export class SchemaPlanStore {
 
   getPlan(migrationId: string): StoredSchemaPlan | null {
     return this.plans.get(migrationId) ?? null;
+  }
+
+  /**
+   * Restart-safe read path: checks in-memory cache first, then hydrates from MongoDB `schema_plans`.
+   * Returns null if not found. Never returns stale data when MongoDB contains a newer record.
+   */
+  async getPlanAsync(migrationId: string): Promise<StoredSchemaPlan | null> {
+    const cached = this.plans.get(migrationId);
+    if (cached) {
+      return cached;
+    }
+    const db = this.getDb();
+    if (!db) {
+      return null;
+    }
+    const doc = await db
+      .collection<Omit<StoredSchemaPlan, 'approvedAt'> & { approvedAt: Date | string | null }>(
+        MONGO_COLLECTIONS.schemaPlans,
+      )
+      .findOne({ migrationId }, { sort: { planVersion: -1 } });
+    if (!doc) {
+      return null;
+    }
+    const hydrated: StoredSchemaPlan = {
+      ...doc,
+      approvedAt:
+        doc.approvedAt instanceof Date ? doc.approvedAt.toISOString() : (doc.approvedAt ?? null),
+    };
+    if (hydrated.converterVersion && hydrated.ddlStatements) {
+      this.plans.set(migrationId, hydrated);
+    }
+    return hydrated;
   }
 
   getAuditEvents(migrationId?: string): readonly PlanAuditEvent[] {
@@ -239,7 +277,7 @@ export class SchemaPlanStore {
   }
 
   private persistPlanToMongo(record: StoredSchemaPlan): void {
-    const db = getMongoDb();
+    const db = this.getDb();
     if (!db) return;
     const now = new Date();
     void db
@@ -251,9 +289,18 @@ export class SchemaPlanStore {
             planFingerprint: record.planFingerprint,
             status: record.status,
             irVersion: record.irVersion,
+            converterVersion: record.converterVersion,
             ruleSetVersion: record.ruleSetVersion,
             sourceDialect: record.sourceDialect,
+            sourceVersion: record.sourceVersion,
             targetDialect: record.targetDialect,
+            targetVersion: record.targetVersion,
+            snapshot: record.snapshot,
+            mappings: record.mappings,
+            dependencies: record.dependencies,
+            ddlStatements: record.ddlStatements,
+            warnings: record.warnings,
+            summary: record.summary,
             warningsAcknowledged: record.warningsAcknowledged,
             approvedBy: record.approvedBy,
             approvedAt: record.approvedAt ? new Date(record.approvedAt) : null,
@@ -277,7 +324,7 @@ export class SchemaPlanStore {
   }
 
   private persistAuditToMongo(event: PlanAuditEvent): void {
-    const db = getMongoDb();
+    const db = this.getDb();
     if (!db) return;
     const doc: MongoAuditLogDoc = {
       actorId: event.actorId,

@@ -33,6 +33,7 @@ export const MONGO_COLLECTIONS = {
   auditLogs: 'audit_logs',
   platformSettings: 'platform_settings',
   userSessions: 'user_sessions',
+  agentCommands: 'agent_commands',
 } as const;
 
 export type MongoCollectionName = (typeof MONGO_COLLECTIONS)[keyof typeof MONGO_COLLECTIONS];
@@ -199,8 +200,43 @@ export interface MongoSavedConnectionDoc {
   readonly sslMode: ConnectionSslMode;
   readonly secretProvider: string;
   readonly secretRef: string; // Opaque reference ONLY — never plaintext password
+  readonly secretVersion?: number;
+  readonly version?: number;
   readonly status: ConnectionStatus;
   readonly createdBy: string;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export type AgentCommandLifecycleStatus =
+  | 'CREATED'
+  | 'DISPATCHED'
+  | 'RECEIVED'
+  | 'RUNNING'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'CANCELLED';
+
+export interface MongoAgentCommandDoc {
+  readonly _id?: ObjectId;
+  readonly commandId: string;
+  readonly commandType: string;
+  readonly protocolVersion: string;
+  readonly agentId: string;
+  readonly clientId: string;
+  readonly projectId: string;
+  readonly nonceHash: string;
+  readonly correlationId: string;
+  readonly status: AgentCommandLifecycleStatus;
+  readonly issuedAt: Date;
+  readonly expiresAt: Date;
+  readonly attempts?: number;
+  readonly nextAttemptAt?: Date | null;
+  readonly acknowledgedAt: Date | null;
+  readonly completedAt: Date | null;
+  readonly resultCode: string | null;
+  readonly resultMessage: string | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }

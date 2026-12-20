@@ -34,12 +34,183 @@ interface StartMigrationBody {
   };
 }
 
+export interface PreflightReport {
+  readonly ready: boolean;
+  readonly migrationId: string;
+  readonly planVersion: number;
+  readonly planStatus: string;
+  readonly planFingerprint: string;
+  readonly targetDialect: string;
+  readonly tableCount: number;
+  readonly blockers: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+export function evaluateMigrationPreflight(
+  plan: {
+    migrationId: string;
+    planVersion: number;
+    status: string;
+    planFingerprint: string;
+    targetDialect: string;
+    summary: {
+      tables: number;
+      blockerWarnings: number;
+      reviewWarnings: number;
+      lossyWarnings: number;
+    };
+  },
+  submittedFingerprint?: string,
+): PreflightReport {
+  const blockers: string[] = [];
+  const warnings: string[] = [];
+
+  if (plan.status !== 'APPROVED') {
+    blockers.push('Plan is not APPROVED. Complete Phase 3 approval before starting execution.');
+  }
+  if (submittedFingerprint && submittedFingerprint !== plan.planFingerprint) {
+    blockers.push('Submitted plan fingerprint does not match the authoritative plan.');
+  }
+  if (plan.summary.blockerWarnings > 0) {
+    blockers.push(`Plan has ${plan.summary.blockerWarnings} unresolved BLOCKER warning(s).`);
+  }
+  if (plan.targetDialect !== 'postgresql') {
+    blockers.push(
+      `Target dialect "${plan.targetDialect}" is not yet enabled for live execution. PostgreSQL targets are currently supported.`,
+    );
+  }
+  if (plan.summary.reviewWarnings > 0) {
+    warnings.push(`${plan.summary.reviewWarnings} REVIEW warning(s) recorded on plan.`);
+  }
+  if (plan.summary.lossyWarnings > 0) {
+    warnings.push(`${plan.summary.lossyWarnings} LOSSY mapping warning(s) recorded on plan.`);
+  }
+
+  return {
+    ready: blockers.length === 0,
+    migrationId: plan.migrationId,
+    planVersion: plan.planVersion,
+    planStatus: plan.status,
+    planFingerprint: plan.planFingerprint,
+    targetDialect: plan.targetDialect,
+    tableCount: plan.summary.tables,
+    blockers,
+    warnings,
+  };
+}
+
 export function createMigrationsRouter(
   planStore: SchemaPlanStore,
   executionStore: MigrationExecutionStore,
   dispatcher: AgentDispatcher,
 ): Router {
   const router = express.Router();
+
+  // Step 5B read-only preflight check (zero DDL or data writes)
+  router.post('/:id/preflight', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const migrationId = req.params['id']?.trim() ?? '';
+    const plan = await planStore.getPlanAsync(migrationId);
+    if (!plan) {
+      const err: ApiErrorResponse = {
+        success: false,
+        error: { code: 'PLAN_NOT_FOUND', message: 'Migration plan not found.' },
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      };
+      res.status(404).json(err);
+      return;
+    }
+
+    const body = req.body as { planFingerprint?: unknown } | undefined;
+    const submittedFingerprint =
+      typeof body?.planFingerprint === 'string' && body.planFingerprint.trim()
+        ? body.planFingerprint.trim()
+        : undefined;
+    const report = evaluateMigrationPreflight(plan, submittedFingerprint);
+    const response: ApiResponse<PreflightReport> = {
+      success: true,
+      data: report,
+      meta: { correlationId, timestamp: new Date().toISOString() },
+    };
+    res.json(response);
+  });
+
+  // Step 5B durable execution summary endpoint
+  router.get('/:id/execution', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const migrationId = req.params['id']?.trim() ?? '';
+    const execution = await executionStore.getByMigrationIdAsync(migrationId);
+    if (!execution) {
+      const err: ApiErrorResponse = {
+        success: false,
+        error: { code: 'EXECUTION_NOT_FOUND', message: 'No execution found for this migration.' },
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      };
+      res.status(404).json(err);
+      return;
+    }
+    const response: ApiResponse<MigrationExecutionRecord> = {
+      success: true,
+      data: execution,
+      meta: { correlationId, timestamp: new Date().toISOString() },
+    };
+    res.json(response);
+  });
+
+  // Step 5B validation & final report endpoint (metadata summaries only, zero customer rows)
+  router.get('/:id/report', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const migrationId = req.params['id']?.trim() ?? '';
+    const execution = await executionStore.getByMigrationIdAsync(migrationId);
+    if (!execution) {
+      const err: ApiErrorResponse = {
+        success: false,
+        error: { code: 'EXECUTION_NOT_FOUND', message: 'No execution found for this migration.' },
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      };
+      res.status(404).json(err);
+      return;
+    }
+    const totalSource = execution.tables.reduce((acc, t) => acc + t.rowsSource, 0);
+    const totalInserted = execution.tables.reduce((acc, t) => acc + t.rowsInserted, 0);
+    const totalFailed = execution.tables.reduce((acc, t) => acc + t.rowsFailed, 0);
+    const mismatches = execution.validationResults.filter((v) => v.status === 'MISMATCH').length;
+    const response: ApiResponse<{
+      executionId: string;
+      migrationId: string;
+      planVersion: number;
+      planFingerprint: string;
+      state: string;
+      startedAt: string;
+      completedAt: string | null;
+      totals: { sourceRows: number; insertedRows: number; failedRows: number; mismatches: number };
+      ddlOutcomes: typeof execution.ddlOutcomes;
+      tables: typeof execution.tables;
+      validationResults: typeof execution.validationResults;
+    }> = {
+      success: true,
+      data: {
+        executionId: execution.executionId,
+        migrationId: execution.migrationId,
+        planVersion: execution.planVersion,
+        planFingerprint: execution.planFingerprint,
+        state: execution.state,
+        startedAt: execution.startedAt,
+        completedAt: execution.completedAt,
+        totals: {
+          sourceRows: totalSource,
+          insertedRows: totalInserted,
+          failedRows: totalFailed,
+          mismatches,
+        },
+        ddlOutcomes: execution.ddlOutcomes,
+        tables: execution.tables,
+        validationResults: execution.validationResults,
+      },
+      meta: { correlationId, timestamp: new Date().toISOString() },
+    };
+    res.json(response);
+  });
 
   router.post('/:id/start', (req, res) => {
     const correlationId = String(res.locals['correlationId'] ?? '');
@@ -193,10 +364,10 @@ export function createMigrationsRouter(
     }
   });
 
-  router.get('/:id/progress', (req, res) => {
+  router.get('/:id/progress', async (req, res) => {
     const correlationId = String(res.locals['correlationId'] ?? '');
     const migrationId = req.params['id']?.trim() ?? '';
-    const execution = executionStore.getByMigrationId(migrationId);
+    const execution = await executionStore.getByMigrationIdAsync(migrationId);
     if (!execution) {
       const err: ApiErrorResponse = {
         success: false,
@@ -265,10 +436,10 @@ export function createMigrationsRouter(
     }
   });
 
-  router.get('/:id/events', (req, res) => {
+  router.get('/:id/events', async (req, res) => {
     const correlationId = String(res.locals['correlationId'] ?? '');
     const migrationId = req.params['id']?.trim() ?? '';
-    const execution = executionStore.getByMigrationId(migrationId);
+    const execution = await executionStore.getByMigrationIdAsync(migrationId);
     if (!execution) {
       const err: ApiErrorResponse = {
         success: false,

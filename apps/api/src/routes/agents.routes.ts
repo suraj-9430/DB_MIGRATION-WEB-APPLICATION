@@ -6,6 +6,7 @@ import type {
   EnrollAgentRequest,
 } from '@databridge/shared';
 import express, { type Response, type Router } from 'express';
+import { AgentCommandError, AgentCommandLedger } from '../services/agent-command-ledger.js';
 import { AgentRegistryError, type AgentRegistryService } from '../services/agent-registry.js';
 
 function sendRegistryError(res: Response, correlationId: string, err: unknown): void {
@@ -33,7 +34,10 @@ function extractBearerSecret(header: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
-export function createAgentsRouter(registry: AgentRegistryService): Router {
+export function createAgentsRouter(
+  registry: AgentRegistryService,
+  commandLedger: AgentCommandLedger = new AgentCommandLedger(),
+): Router {
   const router = express.Router();
 
   router.post('/enrollment-tokens', async (req, res) => {
@@ -182,6 +186,66 @@ export function createAgentsRouter(registry: AgentRegistryService): Router {
       };
       res.json(body);
     } catch (err) {
+      sendRegistryError(res, correlationId, err);
+    }
+  });
+
+  router.get('/:agentId/commands', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const agentId = String(req.params['agentId'] ?? '').trim();
+    const commands = await commandLedger.listCommandsForAgent(agentId);
+    res.json({
+      success: true,
+      data: { commands },
+      meta: { correlationId, timestamp: new Date().toISOString() },
+    });
+  });
+
+  router.post('/:agentId/commands/:commandId/ack', async (req, res) => {
+    const correlationId = String(res.locals['correlationId'] ?? '');
+    const secret = extractBearerSecret(req.header('authorization'));
+    if (!secret) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'AGENT_UNAUTHORIZED', message: 'Missing agent bearer credential.' },
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      });
+      return;
+    }
+    try {
+      const agentId = String(req.params['agentId'] ?? '').trim();
+      const commandId = String(req.params['commandId'] ?? '').trim();
+      const payload = req.body as {
+        projectId?: string;
+        status?: 'RECEIVED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+        resultCode?: string;
+        resultMessage?: string;
+      };
+      const agent = await registry.authenticateAgent(agentId, secret, payload.projectId?.trim());
+      const acked = await commandLedger.acknowledgeCommand(
+        commandId,
+        agent.agentId,
+        agent.projectId,
+        payload.status ?? 'RECEIVED',
+        {
+          ...(payload.resultCode ? { code: payload.resultCode } : {}),
+          ...(payload.resultMessage ? { message: payload.resultMessage } : {}),
+        },
+      );
+      res.json({
+        success: true,
+        data: acked,
+        meta: { correlationId, timestamp: new Date().toISOString() },
+      });
+    } catch (err) {
+      if (err instanceof AgentCommandError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message },
+          meta: { correlationId, timestamp: new Date().toISOString() },
+        });
+        return;
+      }
       sendRegistryError(res, correlationId, err);
     }
   });
