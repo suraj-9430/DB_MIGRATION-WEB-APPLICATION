@@ -1,0 +1,33 @@
+{
+  "name": "@databridge/database-adapters",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@databridge/migration-core": "workspace:*",
+    "@databridge/shared": "workspace:*",
+    "mysql2": "^3.14.0",
+    "oracledb": "^6.8.0",
+    "pg": "^8.14.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.11.11",
+    "tsx": "^4.19.4"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "pnpm test:unit && pnpm test:integration",
+    "test:unit": "tsx --test src/source/postgres/__tests__/postgres.unit.test.ts src/source/mysql/__tests__/mysql.unit.test.ts src/target/oracle/__tests__/oracle.unit.test.ts",
+    "test:integration": "tsx --test src/source/postgres/__tests__/postgres.integration.test.ts src/source/mysql/__tests__/mysql.integration.test.ts"
+  }
+}

@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+out-tsc/
+.angular/
+*.tsbuildinfo
+
+# Logs & temp
+*.log
+npm-debug.log*
+pnpm-debug.log*
+coverage/
+
+# Environment & secrets (never commit credentials)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.crt
+
+# IDE / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db

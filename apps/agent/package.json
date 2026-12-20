@@ -1,0 +1,26 @@
+{
+  "name": "@databridge/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "dependencies": {
+    "@databridge/data-transfer": "workspace:*",
+    "@databridge/database-adapters": "workspace:*",
+    "@databridge/migration-core": "workspace:*",
+    "@databridge/schema-converter": "workspace:*",
+    "@databridge/shared": "workspace:*",
+    "@databridge/validation-engine": "workspace:*",
+    "dotenv": "^16.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

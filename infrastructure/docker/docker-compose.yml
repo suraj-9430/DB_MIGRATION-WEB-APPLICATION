@@ -1,0 +1,41 @@
+# DataBridge — Local Development Infrastructure
+# Phase 1 base services: platform metadata PostgreSQL + Redis.
+# Customer test source/target databases (source-pg, source-mysql, oracle-target)
+# can be added in Phase 2 when adapter integration begins.
+
+services:
+  metadata-db:
+    image: postgres:16-alpine
+    container_name: databridge-metadata-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: databridge
+      POSTGRES_PASSWORD: changeme
+      POSTGRES_DB: databridge_metadata
+    ports:
+      - '5432:5432'
+    volumes:
+      - metadata-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U databridge -d databridge_metadata']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: databridge-redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  metadata-db-data:
+  redis-data:

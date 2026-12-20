@@ -1,0 +1,9 @@
+node_modules
+dist
+.angular
+coverage
+pnpm-lock.yaml
+*.tsbuildinfo
+.env
+.env.*
+!.env.example

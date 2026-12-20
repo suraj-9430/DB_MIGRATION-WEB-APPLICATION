@@ -1,0 +1,285 @@
+// DataBridge Platform Metadata Schema (PostgreSQL)
+//
+// SECURITY INVARIANTS:
+// - This database stores platform metadata ONLY (never customer table rows).
+// - Customer database passwords MUST NEVER be stored here in plaintext.
+// - `Connection.secretRef` stores an opaque reference resolved by the configured
+//   secret provider (e.g. local encrypted vault in dev, KMS/Vault in production).
+//   Encryption is NOT yet implemented in Task 2.2 — it is introduced in Task 2.3.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum DatabaseType {
+  POSTGRESQL
+  MYSQL
+  ORACLE
+}
+
+enum ConnectionRole {
+  SOURCE
+  TARGET
+}
+
+enum ConnectionSslMode {
+  DISABLE
+  REQUIRE
+  VERIFY_FULL
+}
+
+enum ConnectionStatus {
+  NOT_TESTED
+  TESTING
+  CONNECTED
+  FAILED
+  DISABLED
+}
+
+enum AgentStatus {
+  PENDING_ENROLLMENT
+  ONLINE
+  OFFLINE
+  REVOKED
+  DISABLED
+}
+
+model Client {
+  id          String       @id @default(uuid())
+  name        String
+  status      String       @default("ACTIVE")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  projects    Project[]
+  agents      Agent[]
+  connections Connection[]
+  auditLogs   AuditLog[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("clients")
+}
+
+model Project {
+  id          String       @id @default(uuid())
+  clientId    String       @map("client_id")
+  name        String
+  status      String       @default("ACTIVE")
+  createdBy   String       @map("created_by")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  client      Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  agents      Agent[]
+  connections Connection[]
+  auditLogs   AuditLog[]
+
+  @@unique([clientId, name])
+  @@index([clientId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("projects")
+}
+
+model Agent {
+  id            String       @id @default(uuid())
+  clientId      String       @map("client_id")
+  projectId     String       @map("project_id")
+  name          String
+  status        AgentStatus  @default(PENDING_ENROLLMENT)
+  version       String?
+  credentialRef String?      @map("credential_ref")
+  lastSeenAt    DateTime?    @map("last_seen_at")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+  client        Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  project       Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  connections   Connection[]
+
+  @@unique([projectId, name])
+  @@index([clientId])
+  @@index([projectId])
+  @@index([status])
+  @@map("agents")
+}
+
+model Connection {
+  id               String            @id @default(uuid())
+  clientId         String            @map("client_id")
+  projectId        String            @map("project_id")
+  agentId          String            @map("agent_id")
+  name             String
+  databaseType     DatabaseType      @map("database_type")
+  role             ConnectionRole
+  host             String
+  port             Int
+  databaseName     String            @map("database_name")
+  username         String
+  sslMode          ConnectionSslMode @default(VERIFY_FULL) @map("ssl_mode")
+  sslSecretRef     String?           @map("ssl_secret_ref")
+  secretProvider   String            @map("secret_provider")
+  secretRef        String            @map("secret_ref")
+  status           ConnectionStatus  @default(NOT_TESTED)
+  lastTestedAt     DateTime?         @map("last_tested_at")
+  lastErrorCode    String?           @map("last_error_code")
+  lastErrorMessage String?           @map("last_error_message")
+  createdBy        String            @map("created_by")
+  updatedBy        String?           @map("updated_by")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+  client           Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  project          Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  agent            Agent             @relation(fields: [agentId], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, name])
+  @@index([clientId])
+  @@index([projectId])
+  @@index([agentId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("connections")
+}
+
+model AuditLog {
+  id            String   @id @default(uuid())
+  actorId       String   @map("actor_id")
+  clientId      String?  @map("client_id")
+  projectId     String?  @map("project_id")
+  action        String
+  resourceType  String   @map("resource_type")
+  resourceId    String   @map("resource_id")
+  correlationId String   @map("correlation_id")
+  metadata      Json?
+  createdAt     DateTime @default(now()) @map("created_at")
+  client        Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  project       Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([clientId])
+  @@index([projectId])
+  @@index([resourceId])
+  @@index([correlationId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+enum ExecutionStatus {
+  APPROVED
+  PREFLIGHT
+  QUEUED
+  RUNNING_DDL
+  RUNNING_DATA
+  PAUSING
+  PAUSED
+  RESUMING
+  VALIDATING
+  COMPLETED
+  COMPLETED_WITH_WARNINGS
+  FAILED
+  CANCELLED
+}
+
+enum CheckpointCommitState {
+  PENDING
+  COMMITTED
+  AMBIGUOUS
+  RECONCILED
+  FAILED
+}
+
+model MigrationExecution {
+  id                 String               @id @default(uuid())
+  migrationId        String               @map("migration_id")
+  planVersion        Int                  @map("plan_version")
+  planFingerprint    String               @map("plan_fingerprint")
+  agentId            String               @map("agent_id")
+  projectId          String               @map("project_id")
+  status             ExecutionStatus      @default(QUEUED)
+  recoveryGeneration Int                  @default(0) @map("recovery_generation")
+  startedBy          String               @map("started_by")
+  startedAt          DateTime             @default(now()) @map("started_at")
+  completedAt        DateTime?            @map("completed_at")
+  tableTransfers     TableTransfer[]
+  checkpoints        TransferCheckpoint[]
+  events             MigrationEvent[]
+
+  @@index([migrationId])
+  @@index([planFingerprint])
+  @@index([status])
+  @@map("migration_executions")
+}
+
+model TableTransfer {
+  id             String               @id @default(uuid())
+  executionId    String               @map("execution_id")
+  tableId        String               @map("table_id")
+  stableKeyJson  Json?                @map("stable_key_json")
+  status         String               @default("WAITING")
+  rowsRead       BigInt               @default(0) @map("rows_read")
+  rowsWritten    BigInt               @default(0) @map("rows_written")
+  rowsFailed     BigInt               @default(0) @map("rows_failed")
+  lastBatchSeq   Int                  @default(0) @map("last_batch_seq")
+  updatedAt      DateTime             @updatedAt @map("updated_at")
+  execution      MigrationExecution   @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  checkpoints    TransferCheckpoint[]
+
+  @@unique([executionId, tableId])
+  @@index([executionId])
+  @@map("table_transfers")
+}
+
+model TransferCheckpoint {
+  id              String                @id @default(uuid())
+  executionId     String                @map("execution_id")
+  tableTransferId String                @map("table_transfer_id")
+  tableId         String                @map("table_id")
+  planFingerprint String                @map("plan_fingerprint")
+  batchSequence   Int                   @map("batch_sequence")
+  cursorJson      Json?                 @map("cursor_json")
+  rowCount        Int                   @map("row_count")
+  checksum        String?
+  commitState     CheckpointCommitState @default(PENDING) @map("commit_state")
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @updatedAt @map("updated_at")
+  execution       MigrationExecution    @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  tableTransfer   TableTransfer         @relation(fields: [tableTransferId], references: [id], onDelete: Cascade)
+  attempts        BatchAttempt[]
+
+  @@unique([executionId, tableId, batchSequence])
+  @@index([executionId, tableId])
+  @@index([planFingerprint])
+  @@index([commitState])
+  @@map("transfer_checkpoints")
+}
+
+model BatchAttempt {
+  id             String             @id @default(uuid())
+  checkpointId   String             @map("checkpoint_id")
+  idempotencyKey String             @unique @map("idempotency_key")
+  attemptNumber  Int                @map("attempt_number")
+  status         String
+  errorClass     String?            @map("error_class")
+  errorMessage   String?            @map("error_message")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  checkpoint     TransferCheckpoint @relation(fields: [checkpointId], references: [id], onDelete: Cascade)
+
+  @@index([checkpointId])
+  @@map("batch_attempts")
+}
+
+model MigrationEvent {
+  id          String             @id @default(uuid())
+  executionId String             @map("execution_id")
+  stage       ExecutionStatus
+  level       String
+  message     String
+  metadata    Json?
+  createdAt   DateTime           @default(now()) @map("created_at")
+  execution   MigrationExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId, createdAt])
+  @@map("migration_events")
+}
